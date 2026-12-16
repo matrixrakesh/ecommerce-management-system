@@ -1,0 +1,112 @@
+.newsletterBand {
+  background: #f1f5f9;
+  border-top: 1px solid var(--border);
+  padding: 1.75rem 0;
+}
+
+.newsletterInner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+}
+
+.newsletterTitle {
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: #111827;
+}
+
+.newsletterSub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.newsletterForm {
+  display: flex;
+  gap: 0.5rem;
+  flex: 1 1 280px;
+  max-width: 440px;
+}
+
+.newsletterInput {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.55rem 0.75rem;
+  background: #ffffff;
+}
+
+.footerDark {
+  background: #111827;
+  color: #e5e7eb;
+  padding: 2.5rem 0 1.5rem;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 2rem;
+  margin-bottom: 2rem;
+}
+
+.colHeading {
+  margin: 0 0 0.85rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+}
+
+.linkList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.footerLink {
+  color: #9ca3af;
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+
+.footerLink:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+.paymentBadges {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid #374151;
+  border-radius: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #e5e7eb;
+  background: #1f2937;
+}
+
+.bottomBar {
+  border-top: 1px solid #1f2937;
+  padding-top: 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: #9ca3af;
+}
