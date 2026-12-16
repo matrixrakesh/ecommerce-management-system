@@ -1,10 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import close_old_connections
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from apps.cart.models import CartItem
+from apps.cart.services import add_item_to_cart
 from apps.catalog.models import Category, Product
 from apps.inventory.models import StockMovement
 from apps.inventory.services import adjust_stock
@@ -74,3 +78,30 @@ def test_cart_add_update_remove_and_backend_total_calculation():
     del_res = client.delete(reverse("cart-item-detail", kwargs={"item_id": item_id}))
     assert del_res.status_code == 204
     assert client.get(reverse("cart-detail")).json()["item_count"] == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_cart_add_same_product_accumulates_safely():
+    cat = Category.objects.create(name="ConcurrentCart", slug="concurrent-cart")
+    product = Product.objects.create(
+        category=cat, sku="CC-1", name="Mechanical Keypad", price=Decimal("40.00")
+    )
+    adjust_stock(product=product, quantity_delta=10, reason=StockMovement.Reason.RESTOCK)
+    buyer = User.objects.create_user(email="cartrace@example.com", password="StrongPassword123!")
+
+    def add_units(qty):
+        close_old_connections()
+        try:
+            add_item_to_cart(user=buyer, product=product, quantity=qty)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(add_units, 1)
+        f2 = pool.submit(add_units, 2)
+        f1.result()
+        f2.result()
+
+    items = CartItem.objects.filter(cart__user=buyer, product=product)
+    assert items.count() == 1
+    assert items.first().quantity == 3

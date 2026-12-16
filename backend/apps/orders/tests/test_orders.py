@@ -14,6 +14,7 @@ from apps.customers.models import Address
 from apps.inventory.models import InventoryRecord, StockMovement
 from apps.inventory.services import InsufficientStockError, adjust_stock
 from apps.orders.models import Order
+from apps.orders.paypal import PayPalAPIError
 from apps.orders.services import place_order
 
 User = get_user_model()
@@ -310,6 +311,11 @@ def test_paypal_create_capture_and_cancel_flow(settings):
             "paypal_order_id": "PP-ORD-12345",
             "status": "COMPLETED",
             "capture_id": "CAP-999",
+            "captured_amount": "120.00",
+            "currency_code": "USD",
+            "merchant_id": "",
+            "custom_id": str(order_id),
+            "reference_id": create_body["order"]["order_number"],
         }
         cap_res = client.post(
             reverse("paypal-order-capture"),
@@ -350,3 +356,168 @@ def test_paypal_create_capture_and_cancel_flow(settings):
     assert cancel_res.json()["status"] == "cancelled"
     assert cancel_res.json()["payment_status"] == "failed"
     assert InventoryRecord.objects.get(product=prod).quantity_on_hand == 4
+
+
+@pytest.mark.django_db
+def test_paypal_create_failure_compensates_and_restores_stock(settings):
+    settings.PAYPAL_CLIENT_ID = "sb-client-id"
+    settings.PAYPAL_CLIENT_SECRET = "sb-client-secret"
+
+    cat = Category.objects.create(name="Accessories", slug="acc-pp")
+    prod = Product.objects.create(category=cat, sku="PP-FAIL", name="Scarf", price=Decimal("35.00"))
+    adjust_stock(product=prod, quantity_delta=5, reason=StockMovement.Reason.RESTOCK)
+
+    buyer = User.objects.create_user(email="ppfail@example.com", password="StrongPassword123!")
+    addr = _create_address(buyer)
+    add_item_to_cart(user=buyer, product=prod, quantity=2)
+
+    client = APIClient()
+    client.force_authenticate(user=buyer)
+
+    with patch("apps.orders.services.create_paypal_order", side_effect=PayPalAPIError("Gateway timeout")):
+        res = client.post(
+            reverse("paypal-order-create"),
+            {
+                "address_id": addr.id,
+                "payment_method": "paypal_express",
+                "idempotency_key": "pp-fail-1",
+            },
+            format="json",
+        )
+
+    assert res.status_code == 502
+    assert InventoryRecord.objects.get(product=prod).quantity_on_hand == 5
+    order = Order.objects.get(user=buyer, idempotency_key="pp-fail-1")
+    assert order.status == Order.Status.CANCELLED
+    assert order.payment_status == Order.PaymentStatus.FAILED
+
+
+@pytest.mark.django_db
+def test_checkout_requires_idempotency_key():
+    cat = Category.objects.create(name="ReqKey", slug="req-key")
+    prod = Product.objects.create(category=cat, sku="RK-1", name="Desk Lamp", price=Decimal("30.00"))
+    adjust_stock(product=prod, quantity_delta=3, reason=StockMovement.Reason.RESTOCK)
+    buyer = User.objects.create_user(email="reqkey@example.com", password="StrongPassword123!")
+    addr = _create_address(buyer)
+    add_item_to_cart(user=buyer, product=prod, quantity=1)
+
+    client = APIClient()
+    client.force_authenticate(user=buyer)
+    res = client.post(
+        reverse("customer-order-list"),
+        {"address_id": addr.id, "payment_method": "cod"},
+        format="json",
+    )
+    assert res.status_code == 400
+    assert "Idempotency" in res.json()["detail"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_identical_idempotency_key_creates_single_order():
+    cat = Category.objects.create(name="IdemRace", slug="idem-race")
+    prod = Product.objects.create(category=cat, sku="IR-1", name="Webcam", price=Decimal("75.00"))
+    adjust_stock(product=prod, quantity_delta=5, reason=StockMovement.Reason.RESTOCK)
+
+    buyer = User.objects.create_user(email="idemrace@example.com", password="StrongPassword123!")
+    addr = _create_address(buyer)
+    add_item_to_cart(user=buyer, product=prod, quantity=2)
+
+    def attempt():
+        close_old_connections()
+        try:
+            order, created = place_order(
+                user=buyer, address_id=addr.id, idempotency_key="same-race-key"
+            )
+            return order.id, created
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(attempt)
+        f2 = pool.submit(attempt)
+        res1 = f1.result()
+        res2 = f2.result()
+
+    assert res1[0] == res2[0]
+    assert sorted([res1[1], res2[1]]) == [False, True]
+    assert Order.objects.filter(user=buyer, idempotency_key="same-race-key").count() == 1
+    assert InventoryRecord.objects.get(product=prod).quantity_on_hand == 3
+
+
+@pytest.mark.django_db
+def test_paypal_capture_rejects_amount_currency_mismatch_and_cancelled_order(settings):
+    settings.PAYPAL_CLIENT_ID = "sb-client-id"
+    settings.PAYPAL_CLIENT_SECRET = "sb-client-secret"
+    settings.PAYPAL_CURRENCY = "USD"
+    settings.PAYPAL_MERCHANT_ID = "MERCH-123"
+
+    cat = Category.objects.create(name="PPVerify", slug="pp-verify")
+    prod = Product.objects.create(category=cat, sku="PPV-1", name="Speaker", price=Decimal("100.00"))
+    adjust_stock(product=prod, quantity_delta=4, reason=StockMovement.Reason.RESTOCK)
+    buyer = User.objects.create_user(email="ppverify@example.com", password="StrongPassword123!")
+    addr = _create_address(buyer)
+    add_item_to_cart(user=buyer, product=prod, quantity=1)
+
+    client = APIClient()
+    client.force_authenticate(user=buyer)
+    with patch("apps.orders.services.create_paypal_order") as mock_create:
+        mock_create.return_value = {
+            "paypal_order_id": "PP-VERIFY-1",
+            "status": "CREATED",
+            "approve_url": "",
+        }
+        create_res = client.post(
+            reverse("paypal-order-create"),
+            {
+                "address_id": addr.id,
+                "payment_method": "paypal_express",
+                "idempotency_key": "pp-ver-key",
+            },
+            format="json",
+        )
+    order_id = create_res.json()["order"]["id"]
+
+    # Wrong currency rejected
+    with patch("apps.orders.services.capture_paypal_order") as mock_cap:
+        mock_cap.return_value = {
+            "paypal_order_id": "PP-VERIFY-1",
+            "status": "COMPLETED",
+            "capture_id": "CAP-BAD-CUR",
+            "captured_amount": "100.00",
+            "currency_code": "EUR",
+            "merchant_id": "MERCH-123",
+        }
+        bad_cur = client.post(
+            reverse("paypal-order-capture"),
+            {"order_id": order_id, "paypal_order_id": "PP-VERIFY-1"},
+            format="json",
+        )
+    assert bad_cur.status_code == 502
+
+    # Wrong amount rejected
+    with patch("apps.orders.services.capture_paypal_order") as mock_cap:
+        mock_cap.return_value = {
+            "paypal_order_id": "PP-VERIFY-1",
+            "status": "COMPLETED",
+            "capture_id": "CAP-BAD-AMT",
+            "captured_amount": "1.00",
+            "currency_code": "USD",
+            "merchant_id": "MERCH-123",
+        }
+        bad_amt = client.post(
+            reverse("paypal-order-capture"),
+            {"order_id": order_id, "paypal_order_id": "PP-VERIFY-1"},
+            format="json",
+        )
+    assert bad_amt.status_code == 502
+
+    # Cancel order, then capture attempt returns 409 Conflict
+    assert client.post(
+        reverse("paypal-order-cancel"), {"order_id": order_id}, format="json"
+    ).status_code == 200
+    late_cap = client.post(
+        reverse("paypal-order-capture"),
+        {"order_id": order_id, "paypal_order_id": "PP-VERIFY-1"},
+        format="json",
+    )
+    assert late_cap.status_code == 409

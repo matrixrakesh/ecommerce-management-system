@@ -184,3 +184,40 @@ def test_hierarchical_category_menu_and_descendant_filtering():
     brands_res = client.get(reverse("public-product-brands"))
     assert brands_res.status_code == 200
     assert brands_res.json() == ["Barbour Classic", "Reiss Studio"]
+
+
+@pytest.mark.django_db
+def test_category_prevents_self_and_circular_parenting():
+    staff = User.objects.create_user(
+        email="catstaff@example.com", password="StrongPassword123!", is_staff=True
+    )
+    root = Category.objects.create(name="Electronics", slug="electronics")
+    child = Category.objects.create(parent=root, name="Computers", slug="computers")
+    leaf = Category.objects.create(parent=child, name="Laptops", slug="laptops")
+
+    client = APIClient()
+    client.force_authenticate(user=staff)
+
+    # Self-parenting rejected
+    self_res = client.patch(
+        reverse("admin-category-detail", kwargs={"pk": root.id}),
+        {"parent": root.id},
+        format="json",
+    )
+    assert self_res.status_code == 400
+    assert "parent" in self_res.json()
+
+    # Indirect circular reference rejected (root -> child -> leaf; root.parent = leaf)
+    cycle_res = client.patch(
+        reverse("admin-category-detail", kwargs={"pk": root.id}),
+        {"parent": leaf.id},
+        format="json",
+    )
+    assert cycle_res.status_code == 400
+    assert "parent" in cycle_res.json()
+
+    # Defensive visited-ID set prevents infinite loop in get_descendant_ids
+    Category.objects.filter(pk=root.pk).update(parent=leaf)
+    root.refresh_from_db()
+    descendant_ids = root.get_descendant_ids()
+    assert set(descendant_ids) == {root.id, child.id, leaf.id}

@@ -1,5 +1,3 @@
-import uuid
-
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
@@ -11,7 +9,12 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsStaffUser
 from apps.inventory.services import InsufficientStockError
 from apps.orders.models import Order
-from apps.orders.paypal import PayPalAPIError, PayPalConfigurationError, is_paypal_configured
+from apps.orders.paypal import (
+    PayPalAPIError,
+    PayPalConfigurationError,
+    get_paypal_currency,
+    is_paypal_configured,
+)
 from apps.orders.serializers import (
     CheckoutInputSerializer,
     OrderSerializer,
@@ -29,6 +32,19 @@ from apps.orders.services import (
     place_order,
     transition_order_status,
 )
+
+
+def _resolve_idempotency_key(request, serializer) -> str:
+    header_key = (request.headers.get("Idempotency-Key") or "").strip()
+    body_key = (serializer.validated_data.get("idempotency_key") or "").strip()
+    key = header_key or body_key
+    if not key:
+        raise CheckoutValidationError(
+            "Idempotency-Key header or idempotency_key field is required."
+        )
+    if len(key) > 64:
+        raise CheckoutValidationError("Idempotency key must be 64 characters or fewer.")
+    return key
 
 
 class CustomerOrderListCreateView(generics.ListCreateAPIView):
@@ -51,12 +67,8 @@ class CustomerOrderListCreateView(generics.ListCreateAPIView):
         serializer = CheckoutInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        header_key = request.headers.get("Idempotency-Key")
-        idempotency_key = (
-            header_key or serializer.validated_data.get("idempotency_key") or uuid.uuid4().hex
-        )
-
         try:
+            idempotency_key = _resolve_idempotency_key(request, serializer)
             order, created = place_order(
                 user=request.user,
                 address_id=serializer.validated_data["address_id"],
@@ -172,7 +184,7 @@ class PayPalConfigView(APIView):
                 "configured": configured,
                 "client_id": settings.PAYPAL_CLIENT_ID if configured else "",
                 "mode": settings.PAYPAL_MODE,
-                "currency": "USD",
+                "currency": get_paypal_currency(),
             },
             status=status.HTTP_200_OK,
         )
@@ -199,12 +211,9 @@ class PayPalOrderCreateView(APIView):
     def post(self, request):
         serializer = PayPalCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        header_key = request.headers.get("Idempotency-Key")
-        idempotency_key = (
-            header_key or serializer.validated_data.get("idempotency_key") or uuid.uuid4().hex
-        )
 
         try:
+            idempotency_key = _resolve_idempotency_key(request, serializer)
             result = initiate_paypal_checkout(
                 user=request.user,
                 address_id=serializer.validated_data["address_id"],
@@ -247,6 +256,8 @@ class PayPalOrderCaptureView(APIView):
             )
         except CheckoutValidationError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except InvalidOrderTransitionError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except PayPalConfigurationError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except PayPalAPIError as exc:

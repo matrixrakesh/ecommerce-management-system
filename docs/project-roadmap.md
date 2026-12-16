@@ -47,23 +47,23 @@ This roadmap breaks the project into sequential, verifiable milestones. Checkbox
 
 ## Milestone 4 — Cart and checkout
 
-- [ ] Create `cart` and `orders` Django apps.
-- [ ] Define `Cart` (`1:1` per customer), `CartItem`, `Order`, `OrderItem` (immutable snapshots), and `OrderStatusHistory` models.
-- [ ] Implement cart endpoints (`GET/POST/PATCH/DELETE`) with server-side price calculations and stock checks.
-- [ ] Implement atomic checkout service (`transaction.atomic()` + `select_for_update()` + idempotency key + immediate stock deduction).
-- [ ] Add workflow and concurrency tests (insufficient stock rollback, duplicate submission protection, competing checkouts).
+- [x] Create `cart` and `orders` Django apps.
+- [x] Define `Cart` (`1:1` per customer), `CartItem`, `Order`, `OrderItem` (immutable snapshots), and `OrderStatusHistory` models.
+- [x] Implement cart endpoints (`GET/POST/PATCH/DELETE`) with server-side price calculations, locked concurrent updates, and stock checks.
+- [x] Implement atomic checkout service (`transaction.atomic()` + `select_for_update()` + mandatory `Idempotency-Key` + immediate stock deduction) and PayPal Orders v2 checkout/capture/cancel flow outside DB locks.
+- [x] Add workflow and concurrency tests (insufficient stock rollback, concurrent cart additions, concurrent identical idempotency keys, PayPal capture verification & failure compensation, competing checkouts).
 
-**Completion evidence:** checkout creates consistent order snapshots and inventory movements, and rolls back cleanly on any failure.
+**Completion evidence:** checkout creates consistent order snapshots and inventory movements, handles concurrent retries cleanly, and rolls back cleanly on any failure.
 
 ## Milestone 5 — Order administration and reports
 
-- [ ] Implement customer order history (`GET /orders/`) and detail (`GET /orders/{id}/`) endpoints.
-- [ ] Implement staff order list (`GET /admin/orders/`) and validated status transition endpoint (`PATCH /admin/orders/{id}/status/`).
-- [ ] Record every transition in `OrderStatusHistory` and restore stock when a pre-shipment order is cancelled.
-- [ ] Create the `reports` app with staff-only sales, order-status, and low-stock inventory summary endpoints.
-- [ ] Add transition state-machine, cancellation restock, and permission boundary tests.
+- [x] Implement customer order history (`GET /orders/`) and detail (`GET /orders/{id}/`) endpoints.
+- [x] Implement staff order list (`GET /admin/orders/`) and validated status transition endpoint (`PATCH /admin/orders/{id}/status/`).
+- [x] Record every transition in `OrderStatusHistory` and restore stock when a pre-shipment order is cancelled.
+- [x] Create the `reports` app with staff-only sales, order-status, and low-stock inventory summary endpoints.
+- [x] Add transition state-machine, cancellation restock, and permission boundary tests.
 
-**Completion evidence:** customer and staff order workflows and operational reports are tested end-to-end.
+**Completion evidence:** customer and staff order workflows and operational reports are verified end-to-end.
 
 ## Milestone 6 — React frontend
 
@@ -87,4 +87,4 @@ This roadmap breaks the project into sequential, verifiable milestones. Checkbox
 
 ## Scope control
 
-Keep the first release focused on a single store. Defer multi-vendor support, multiple warehouses, real payment gateway integration, recommendation engines, and microservices until Milestones 0–7 are complete.
+Keep the release focused on a single store with COD and optional PayPal Orders v2 checkout. Defer multi-vendor support, multiple warehouses, OpenSearch/Elasticsearch engines, and microservices while strengthening operational hardening.

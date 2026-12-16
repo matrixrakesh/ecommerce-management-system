@@ -112,3 +112,15 @@ def test_me_requires_authentication():
     client = APIClient()
     response = client.get(reverse("auth-me"))
     assert response.status_code == 401
+
+
+@pytest.mark.django_db
+def test_refresh_rejects_missing_or_invalid_cookie_and_clears_cookie():
+    client = APIClient()
+    missing_res = client.post(reverse("auth-token-refresh"))
+    assert missing_res.status_code == 401
+
+    client.cookies[settings.JWT_REFRESH_COOKIE_NAME] = "not-a-valid-jwt-token"
+    invalid_res = client.post(reverse("auth-token-refresh"))
+    assert invalid_res.status_code == 401
+    assert invalid_res.cookies[settings.JWT_REFRESH_COOKIE_NAME].value == ""

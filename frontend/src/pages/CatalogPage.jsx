@@ -202,7 +202,7 @@ export function CatalogPage() {
           <div className={styles.grid}>
             {productsData.results.map((product) => {
               const primaryImg = product.images?.[0]?.image;
-              const inStock = product.quantity_on_hand > 0;
+              const inStock = Boolean(product.in_stock);
               return (
                 <article key={product.id} className={`card ${styles.productCard}`}>
                   <div>
@@ -229,7 +229,7 @@ export function CatalogPage() {
                   <div>
                     <div className={styles.price}>${product.price}</div>
                     <div className={styles.meta} style={{ marginBottom: "0.6rem" }}>
-                      {inStock ? `${product.quantity_on_hand} in stock` : "Out of stock"}
+                      {inStock ? "In stock" : "Out of stock"}
                     </div>
                     {user ? (
                       <button

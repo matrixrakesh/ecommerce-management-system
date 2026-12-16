@@ -55,7 +55,7 @@ export function ProductDetailPage() {
   if (error && !product) return <ErrorBanner error={error} />;
   if (!product) return null;
 
-  const inStock = product.quantity_on_hand > 0;
+  const inStock = Boolean(product.in_stock);
 
   return (
     <div className="card">
@@ -102,7 +102,7 @@ export function ProductDetailPage() {
           <p style={{ fontSize: "1.5rem", fontWeight: 700 }}>${product.price}</p>
           <p>{product.description || "No description provided."}</p>
           <p style={{ color: inStock ? "var(--success)" : "var(--danger)", fontWeight: 600 }}>
-            {inStock ? `${product.quantity_on_hand} units available` : "Currently out of stock"}
+            {inStock ? "In stock" : "Currently out of stock"}
           </p>
 
           <ErrorBanner error={error} />
@@ -120,7 +120,6 @@ export function ProductDetailPage() {
                   id="detail-qty"
                   type="number"
                   min={1}
-                  max={Math.max(1, product.quantity_on_hand)}
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
                   disabled={!inStock}

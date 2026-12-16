@@ -1,8 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, close_old_connections, transaction
 from django.urls import reverse
 from rest_framework.test import APIClient
 
@@ -100,8 +101,32 @@ def test_admin_inventory_endpoints_and_permissions():
     assert mov_res.json()["count"] == 1
     assert mov_res.json()["results"][0]["quantity_delta"] == 25
 
-    # Public product detail reflects live inventory count
+    # Public product detail exposes availability boolean, not exact internal stock count
     client.force_authenticate(user=None)
     pub_res = client.get(reverse("public-product-detail", kwargs={"pk": product.id}))
     assert pub_res.status_code == 200
-    assert pub_res.json()["quantity_on_hand"] == 25
+    assert pub_res.json()["in_stock"] is True
+    assert "quantity_on_hand" not in pub_res.json()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_stock_adjustments_preserve_exact_balance():
+    cat = Category.objects.create(name="RaceInv", slug="race-inv")
+    prod = Product.objects.create(
+        category=cat, sku="INV-RACE-1", name="SSD Drive", price=Decimal("89.00")
+    )
+
+    def bump():
+        close_old_connections()
+        try:
+            adjust_stock(product=prod, quantity_delta=3, reason=StockMovement.Reason.RESTOCK)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(bump) for _ in range(4)]
+        for f in futures:
+            f.result()
+
+    assert InventoryRecord.objects.get(product=prod).quantity_on_hand == 12
+    assert StockMovement.objects.filter(inventory__product=prod).count() == 4

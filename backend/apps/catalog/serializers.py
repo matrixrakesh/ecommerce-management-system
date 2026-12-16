@@ -32,8 +32,18 @@ class CategorySerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         parent = attrs.get("parent", getattr(self.instance, "parent", None))
-        if self.instance and parent and parent.id == self.instance.id:
-            raise serializers.ValidationError({"parent": "A category cannot be its own parent."})
+        if self.instance and parent:
+            if parent.id == self.instance.id:
+                raise serializers.ValidationError({"parent": "A category cannot be its own parent."})
+            visited = {self.instance.id}
+            cursor = parent
+            while cursor is not None:
+                if cursor.id in visited:
+                    raise serializers.ValidationError(
+                        {"parent": "Circular category hierarchy is not allowed."}
+                    )
+                visited.add(cursor.id)
+                cursor = cursor.parent
         if not attrs.get("slug") and attrs.get("name") and not self.instance:
             base = f"{parent.slug}-{attrs['name']}" if parent else attrs["name"]
             attrs["slug"] = slugify(base)
@@ -51,13 +61,19 @@ class MenuCategorySerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.ListField(child=serializers.DictField()))
     def get_children(self, obj):
+        visited = set(self.context.get("visited_ids", set()))
+        visited.add(obj.id)
         active_children = [
             child
             for child in obj.children.all()
-            if child.is_active and child.show_in_menu
+            if child.is_active and child.show_in_menu and child.id not in visited
         ]
         active_children.sort(key=lambda c: (c.display_order, c.name))
-        return MenuCategorySerializer(active_children, many=True).data
+        return MenuCategorySerializer(
+            active_children,
+            many=True,
+            context={**self.context, "visited_ids": visited},
+        ).data
 
 
 class ProductImageSerializer(serializers.ModelSerializer):
@@ -70,12 +86,12 @@ class ProductImageSerializer(serializers.ModelSerializer):
 
 
 class PublicProductSerializer(serializers.ModelSerializer):
-    """Storefront product serializer including category summary, brand, images, and stock count."""
+    """Storefront product serializer including category summary, brand, images, and availability."""
 
     category_name = serializers.CharField(source="category.name", read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
     images = ProductImageSerializer(many=True, read_only=True)
-    quantity_on_hand = serializers.SerializerMethodField()
+    in_stock = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -90,15 +106,15 @@ class PublicProductSerializer(serializers.ModelSerializer):
             "category",
             "category_name",
             "category_slug",
-            "quantity_on_hand",
+            "in_stock",
             "images",
             "created_at",
         )
         read_only_fields = fields
 
-    def get_quantity_on_hand(self, obj) -> int:
+    def get_in_stock(self, obj) -> bool:
         inventory = getattr(obj, "inventory", None)
-        return inventory.quantity_on_hand if inventory is not None else 0
+        return bool(inventory is not None and inventory.quantity_on_hand > 0)
 
 
 class AdminProductSerializer(serializers.ModelSerializer):

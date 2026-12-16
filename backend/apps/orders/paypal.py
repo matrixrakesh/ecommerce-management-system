@@ -21,6 +21,10 @@ def get_paypal_base_url() -> str:
     return "https://api-m.sandbox.paypal.com"
 
 
+def get_paypal_currency() -> str:
+    return getattr(settings, "PAYPAL_CURRENCY", "USD").strip().upper() or "USD"
+
+
 def is_paypal_configured() -> bool:
     return bool(
         getattr(settings, "PAYPAL_CLIENT_ID", "").strip()
@@ -83,7 +87,7 @@ def create_paypal_order(*, order, return_url: str = "", cancel_url: str = "") ->
                 "custom_id": str(order.id),
                 "description": f"Order {order.order_number}",
                 "amount": {
-                    "currency_code": "USD",
+                    "currency_code": get_paypal_currency(),
                     "value": f"{order.total_amount:.2f}",
                 },
             }
@@ -140,13 +144,32 @@ def capture_paypal_order(paypal_order_id: str) -> dict:
     )
     data = _http_json(req)
     capture_id = ""
+    captured_amount = ""
+    currency_code = ""
+    merchant_id = ""
+    custom_id = ""
+    reference_id = ""
     for unit in data.get("purchase_units", []):
+        custom_id = unit.get("custom_id", "") or custom_id
+        reference_id = unit.get("reference_id", "") or reference_id
+        payee = unit.get("payee") or {}
+        if payee.get("merchant_id"):
+            merchant_id = payee.get("merchant_id", "")
         captures = unit.get("payments", {}).get("captures", [])
         if captures:
-            capture_id = captures[0].get("id", "")
+            cap = captures[0]
+            capture_id = cap.get("id", "")
+            cap_amount = cap.get("amount") or {}
+            captured_amount = cap_amount.get("value", "")
+            currency_code = cap_amount.get("currency_code", "")
             break
     return {
         "paypal_order_id": data.get("id", paypal_order_id),
         "status": data.get("status", ""),
         "capture_id": capture_id,
+        "captured_amount": captured_amount,
+        "currency_code": currency_code,
+        "merchant_id": merchant_id,
+        "custom_id": custom_id,
+        "reference_id": reference_id,
     }

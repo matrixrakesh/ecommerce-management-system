@@ -80,21 +80,31 @@ The React application manages its JavaScript packages in `frontend/package.json`
 
 The browser communicates with the backend through versioned REST APIs. Django REST Framework validates incoming data, enforces authentication and authorization, invokes explicit application/service logic, and uses the Django ORM to persist data in MySQL.
 
-## 4. Backend application boundaries
+## 4. Backend application boundaries and dependency rules
 
 The backend is structured as a modular monolith divided into Django apps by business capability under `backend/apps/`:
 
-| Django app | Responsibility |
-|---|---|
-| `accounts` | Custom user model (`email` login), authentication, JWT lifecycle, roles, and permissions |
-| `catalog` | Categories, products, SKUs, and product images |
-| `inventory` | Stock levels (`InventoryRecord`) and immutable stock movement records (`StockMovement`) |
-| `customers` | Customer profiles and delivery addresses |
-| `cart` | Shopping carts and cart items with server-side totals |
-| `orders` | Transactional checkout, orders, immutable order-item snapshots, and status history |
-| `reports` | Read-oriented sales, order, and inventory summaries |
+| Django app | Responsibility | Allowed dependencies |
+|---|---|---|
+| `accounts` | Custom user model (`email` login), JWT cookie/memory auth, roles & permissions | Django auth, Simple JWT |
+| `customers` | Customer profiles and delivery addresses | `accounts` |
+| `catalog` | 3-level category tree, products, brands, SKUs, and product images | Standalone (`Pillow`, `django-filter`) |
+| `inventory` | Stock levels (`InventoryRecord`) and immutable `StockMovement` ledger | `accounts`, `catalog` |
+| `cart` | `1:1` shopping carts and cart items with server-side totals | `accounts`, `catalog`, `inventory` |
+| `orders` | Transactional checkout, COD & PayPal Orders v2, snapshots, status history | `accounts`, `customers`, `catalog`, `inventory`, `cart` |
+| `reports` | Read-oriented sales, order, and inventory summaries | `accounts`, `inventory`, `orders` |
 
-Keep each app focused. Put multi-step or cross-model business rules in dedicated service functions (e.g., `services.py`) rather than crowding views or creating premature abstractions.
+### Why a modular monolith (instead of microservices)?
+
+- **Single-transaction consistency:** Checkout atomically validates the cart, locks `InventoryRecord` rows with `select_for_update()`, deducts stock, snapshots `OrderItem`s, and clears the cart inside one MySQL ACID transaction—without distributed sagas or eventual-consistency drift.
+- **Operational simplicity:** One Django process, one MySQL 8.0 schema, and straightforward end-to-end integration testing.
+- **Clear extraction boundaries:** Dependencies are strictly directional (`reports` -> `orders` -> `cart`/`inventory` -> `catalog`), avoiding circular imports and making future service extraction straightforward if scale requires it.
+
+### Where business logic belongs
+
+- **Views / ViewSets:** HTTP parsing, permission checks, status codes, and calling serializers or services.
+- **Serializers:** Input schema validation and JSON representation.
+- **Services (`services.py`, `paypal.py`):** Multi-step workflows, row-locking transactions (`transaction.atomic()`), stock calculations, and external PayPal API calls.
 
 ## 5. Target repository structure
 
@@ -171,54 +181,68 @@ Planned endpoint groups:
 | Reports | `/api/v1/admin/reports/` | Authorized staff / Admin |
 | Health check | `/api/v1/health/` | Public (status & DB connectivity check) |
 
-## 7. Frontend architecture
+## 7. Frontend architecture and backend communication
 
 Organize React code by feature under `frontend/src/`:
 
-- `components/`: reusable UI primitives (buttons, modals, form inputs, loading/empty/error states)
-- `features/`: feature-specific components and state (`auth`, `catalog`, `cart`, `orders`, `admin`)
-- `pages/`: route-level screens for storefront and admin console
-- `services/`: shared Fetch API client, token refresh handling, and endpoint functions
+- `components/`: reusable UI primitives (`Layout`, `BrandLogo`, modals, loading/empty/error states)
+- `features/`: feature-specific modules (`auth`, `catalog`, `cart`, `orders`, `admin`)
+- `pages/`: route-level screens for storefront, CMS pages, checkout, and admin console
+- `services/`: shared Fetch API client (`apiRequest`), token refresh handling, and endpoint functions
 - `hooks/`: reusable React hooks (`useAuth`, pagination, async query helpers)
 - `routes/`: public, customer-protected, and staff-protected route definitions
 
-Keep API calls out of presentation components. Always render explicit loading, empty, success, and error states.
+Frontend-to-backend communication conventions:
 
-## 8. Security principles
+- All requests use JSON over REST (`/api/v1/*`), except product image uploads (`multipart/form-data`) and refresh/logout cookie flows.
+- `apiRequest` attaches `Authorization: Bearer <access>` from React memory, handles automatic `401` single-retry refresh via `POST /api/v1/auth/refresh/` with `credentials: "include"`, and surfaces structured DRF errors cleanly in UI components.
+- Vite proxies `/api` and `/media` to Django in local development; in production, a reverse proxy routes `/api/` and `/media/` to Django/storage and serves the built SPA assets.
 
-- Read secrets and environment-specific settings from environment variables (`django-environ`).
-- Never commit `.env` files, credentials, tokens, or real customer data.
-- Use Django password hashing; never store plain-text passwords.
-- Enforce permissions on the backend. Hiding a frontend button or route guard is UX only, not authorization.
+## 8. Authentication vs. authorization, security, and file storage
+
+- **Authentication vs. authorization:** Authentication identifies the caller using SimpleJWT Bearer tokens (plus `HttpOnly` rotating refresh cookies). Authorization enforces access per endpoint via DRF permission classes (`IsAuthenticated`, `IsOwnerOrStaff`, `IsStaffUser`) — UI route guards (`ProtectedRoute`, `StaffRoute`) are UX convenience only, never a security boundary.
+- **Secrets and environment:** Read secrets and environment-specific settings from environment variables (`django-environ`). Never commit `.env` files, credentials, PayPal secrets, tokens, or real customer data.
+- **Password & transport security:** Use Django's default password hashers, HTTPS in deployed environments, and narrow `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` (`CORS_ALLOW_CREDENTIALS = True`), and `CSRF_TRUSTED_ORIGINS`.
 - **JWT storage and refresh strategy:** Keep short-lived JWT access tokens (e.g., 15 minutes) in React application memory (never `localStorage`), and store rotating refresh tokens in an `HttpOnly`, `SameSite=Lax` (or `Strict` when same-site) cookie set by the backend (`Secure` in production), with token blacklisting on logout.
-- Use HTTPS in deployed environments.
-- Configure `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` (with `CORS_ALLOW_CREDENTIALS = True` for refresh cookies), and `CSRF_TRUSTED_ORIGINS` narrowly.
-- Validate uploaded product images for allowed MIME types, extensions, and maximum file size.
-- Avoid exposing sensitive customer information, tokens, or stack traces in logs or API responses.
+- **Static and media file storage:** `ProductImage` uploads are validated for allowed MIME types, extensions, and maximum file size. Local development stores uploaded media under `MEDIA_ROOT` (`/media/`) and serves static assets via WhiteNoise/Django; production deployments serve built React + admin static files behind Nginx/CDN and offload `MEDIA_ROOT` to persistent shared storage or object storage (e.g., S3 via `django-storages`).
+- Never log raw tokens, PayPal client secrets, or unmasked stack traces in API responses.
 
-## 9. Testing strategy
+## 9. Deployment architecture
 
-- Unit-test business logic, calculations, and state transitions.
+```mermaid
+flowchart LR
+    Browser["Browser (React SPA)"] --> Proxy["Reverse Proxy / CDN (HTTPS)"]
+    Proxy -->|"Static SPA & /static/"| Static["Built Frontend Assets + WhiteNoise"]
+    Proxy -->|"/api/*"| Gunicorn["Django + DRF (Gunicorn / WSGI)"]
+    Proxy -->|"/media/*"| Storage["Media Storage (Local Volume / S3)"]
+    Gunicorn --> MySQL[("MySQL 8.0 (InnoDB)")]
+    Gunicorn -->|"Orders v2 HTTPS"| PayPal["PayPal REST API (Optional)"]
+```
+
+- Web tier runs stateless WSGI workers behind a reverse proxy terminating TLS.
+- Database tier runs MySQL 8.0 InnoDB as the single transactional source of truth for inventory locks (`SELECT ... FOR UPDATE`), orders, and idempotency keys.
+
+## 10. Testing strategy
+
+- Unit-test business logic, `Decimal` totals, and state transitions.
 - Test model constraints, defaults, and deletion behaviour.
 - Test API endpoints, validation, pagination, filtering, and permission boundaries.
-- Test transactional order placement, stock rollback on failure, and concurrent checkout attempts.
+- Test transactional order placement, stock rollback on failure, PayPal initiation compensation, and concurrent checkout attempts directly against MySQL 8.0 InnoDB.
 - Test React components, forms, route guards, and API error/loading states with Vitest and React Testing Library.
 - Include regression tests for fixed defects and use synthetic test data only.
 
 See [Testing Strategy](testing-strategy.md) for detailed test layers.
 
-## 10. Design principles
+## 11. Design principles
 
 1. Prefer readable, maintainable code over premature abstraction.
 2. Keep business rules explicit and testable in service functions.
 3. Enforce critical data integrity rules with MySQL 8.0 constraints (`UniqueConstraint`, `CheckConstraint`).
-4. Use `transaction.atomic()` for multi-step operations that must succeed or fail together.
+4. Use `transaction.atomic()` only around cohesive DB writes — never hold database locks across external PayPal HTTP calls.
 5. Optimize queries (`select_related`, `prefetch_related`, indexes) after measuring behaviour.
 6. Document significant design decisions in the Architecture Decision Log.
 7. Build incrementally and keep the application runnable and tested after each milestone.
 
-## 11. Scope boundaries
+## 12. Scope boundaries
 
-The first release focuses on a single-store management workflow. Multi-vendor marketplaces, real payment gateway integration, distributed services, multiple warehouses, advanced search infrastructure, and complex promotion engines are out of scope until the core application is complete.
-
-Payment handling in the initial version uses a simulated payment status (`pending` / `paid` / `failed`). Never collect or store real payment-card details.
+The current release implements a single-store management workflow supporting **Cash on Delivery (COD)** alongside **PayPal Standard** and **PayPal Express Checkout** via PayPal Orders v2 (plus local sandbox checkout fallback). Multi-vendor marketplaces, distributed services, multiple warehouses, OpenSearch/Elasticsearch infrastructure, and complex promotion/tax engines remain out of scope for the modular monolith baseline. Never collect or store raw payment-card details.

@@ -63,28 +63,53 @@ Use Django's permission system (groups/permissions and `is_staff` / `is_superuse
 3. The cart item is created or its quantity is updated.
 4. The backend calculates item subtotals and the cart total using current database prices; frontend-supplied prices or totals are ignored.
 
-### 4.3 Order placement (checkout)
+### 4.3 Order placement & payment workflows (`COD`, `PayPal Standard`, `PayPal Express Checkout`)
 
-**Selected Stock Policy:** Immediate deduction at order placement. Stock is deducted from `InventoryRecord.quantity_on_hand` inside the checkout transaction rather than held in a separate reservation bucket. Cancelled pre-shipment orders restore stock via a compensating `StockMovement`.
+**Selected Stock Policy:** Immediate deduction at order placement. Stock is deducted from `InventoryRecord.quantity_on_hand` inside a short `transaction.atomic()` block (`place_order`). Any pre-shipment cancellation (by staff or abandoned/failed PayPal checkout) restores stock via a compensating `StockMovement(reason="order_cancelled")`.
 
-Checkout flow:
+#### Cash on Delivery (`cod`) flow
 
-1. The customer selects one of their saved delivery addresses (and provides an idempotency key) and submits checkout.
-2. If an order already exists for that customer and `idempotency_key`, the backend returns the existing order safely without duplicating charges or stock deductions.
-3. The backend validates that the cart is non-empty, the address belongs to the customer, and all items are active.
-4. Inside `transaction.atomic()`:
-   - Lock the relevant `InventoryRecord` rows with `select_for_update()` ordered by `product_id` (to avoid deadlocks).
-   - Re-verify `quantity_on_hand >= requested_quantity` for every cart item; if any check fails, roll back the entire transaction and return `409 Conflict` (or `400 Bad Request` with clear item detail).
-   - Deduct `quantity_on_hand` and create a negative `StockMovement` (`reason="order_placed"`) per item.
-   - Create the `Order` with server-calculated totals, an address snapshot, initial status `pending`, and simulated `payment_status` (e.g., `paid` for simulated immediate confirmation or `pending`).
-   - Create immutable `OrderItem` snapshots (`product`, `sku_snapshot`, `name_snapshot`, `unit_price`, `quantity`, `line_total`).
-   - Record the initial `OrderStatusHistory` entry.
-   - Clear the customer's `CartItem` rows (since the `Order` and `OrderItem` snapshots preserve the full purchase record).
-5. Commit the transaction.
+1. Customer selects a delivery address, chooses `cod`, and submits `POST /api/v1/orders/` with `Idempotency-Key`.
+2. If `(user, idempotency_key)` already exists, the backend returns the existing order (`200 OK`) without duplicating stock deductions.
+3. Inside `transaction.atomic()`:
+   - Validate non-empty cart, active items/categories, and customer address ownership.
+   - Lock `InventoryRecord` rows with `select_for_update()` ordered by `product_id` (preventing deadlocks).
+   - Verify `quantity_on_hand >= requested_quantity` for all items (rolling back with `409 Conflict` if any fails).
+   - Deduct `quantity_on_hand` and create negative `StockMovement(reason="order_placed")` rows.
+   - Create `Order(status="pending", payment_method="cod", payment_status="pending")` with server-calculated totals and `shipping_address_snapshot`, plus immutable `OrderItem` snapshots and initial `OrderStatusHistory`.
+   - Clear the customer's `CartItem` rows and commit.
 
-### 4.4 Order administration and status lifecycle
+#### PayPal Standard & PayPal Express Checkout (`paypal_standard`, `paypal_express`) flow
 
-Allowed order status transitions:
+External PayPal HTTP calls are **never** executed inside a database transaction or while holding `select_for_update()` locks:
+
+1. **Initiate (`POST /api/v1/orders/paypal/create/`):**
+   - Verify `PAYPAL_CLIENT_ID` and `PAYPAL_CLIENT_SECRET` are configured (`503` otherwise).
+   - Run `place_order(...)` in its own short `transaction.atomic()` block to reserve/deduct stock, create the `Order(status="pending", payment_status="pending")`, and release all DB locks.
+   - Outside the transaction, call PayPal Orders v2 `POST /v2/checkout/orders` (`create_paypal_order`). If PayPal fails, immediately run `cancel_paypal_checkout()` to cancel the unpaid order, mark `payment_status="failed"`, and restore stock.
+   - Save `paypal_order_id` on the local order and return `paypal_order_id` (plus `approve_url` for PayPal Standard redirect).
+2. **Customer approval:**
+   - **PayPal Express:** Official PayPal JS SDK button opens the PayPal popup directly on `/checkout`.
+   - **PayPal Standard:** Browser redirects to PayPal's `approve_url` and returns to `/checkout/paypal-return?order_id=...&token=...`.
+3. **Capture (`POST /api/v1/orders/paypal/capture/`) or Cancel (`POST /api/v1/orders/paypal/cancel/`):**
+   - On approval, backend calls PayPal `POST /v2/checkout/orders/{id}/capture`, verifies `COMPLETED`, and inside a short `transaction.atomic()` updates `payment_status="paid"`, `paypal_capture_id`, transitions `pending -> confirmed`, and logs `OrderStatusHistory`.
+   - On customer cancellation, `cancel_paypal_checkout()` marks `payment_status="failed"`, transitions `pending -> cancelled`, and restores stock.
+   - Duplicate capture calls on an already-`paid` order and duplicate cancel calls on an already-`cancelled` order are safely guarded.
+
+### 4.4 Financial calculations & rounding
+
+- **Currency:** `USD` across all product prices, cart totals, order totals, and PayPal Orders v2 payloads.
+- **Precision:** `DecimalField(max_digits=10, decimal_places=2)` for prices/subtotals/totals (never floats), rounded to 2 decimal places via `.quantize(Decimal("0.01"))`.
+- **Order math (v1):**
+  - `line_total = (product.price * quantity).quantize(Decimal("0.01"))`
+  - `subtotal = sum(line_total for item in cart_items)`
+  - `discounts = 0.00`, `shipping = 0.00`, `tax = 0.00` (single-store v1 baseline)
+  - `total_amount = subtotal`
+- Frontend totals are display-only and never trusted at checkout.
+
+### 4.5 Order administration and status lifecycle
+
+Allowed order status transitions (`ALLOWED_ORDER_TRANSITIONS`):
 
 ```text
 pending ──> confirmed ──> processing ──> shipped ──> delivered
@@ -92,11 +117,9 @@ pending ──> confirmed ──> processing ──> shipped ──> delivered
    └────────────┴─────────────┴──> cancelled (restores stock via StockMovement)
 ```
 
-1. Authorized staff/admin lists and inspects orders.
+1. Authorized staff/admin lists and inspects orders (`GET /api/v1/admin/orders/`).
 2. Staff submits a status update (`PATCH /api/v1/admin/orders/{id}/status/`).
-3. The backend validates the transition against the allowed transition map (`400` or `409` on invalid transitions such as `delivered -> cancelled` or `shipped -> pending`).
-4. Inside `transaction.atomic()`, the order status updates, `OrderStatusHistory` records `old_status`, `new_status`, `changed_by`, and `changed_at`, and if transitioning to `cancelled`, stock is restored with `StockMovement(reason="order_cancelled")`.
-5. The customer views the updated status and history on their order detail page.
+3. Inside `transaction.atomic()`, `select_for_update()` locks the order, validates the transition (`409 Conflict` on invalid transitions or duplicate cancellation of an already-cancelled order), restores stock once if moving to `cancelled`, and appends `OrderStatusHistory` (`old_status`, `new_status`, `changed_by`, `note`, `changed_at`).
 
 ## 5. Logical data model
 
@@ -149,7 +172,21 @@ InventoryRecord
 | `OrderItem` | `id`, `order_id` (FK), `product_id` (FK, `SET_NULL` or `PROTECT`), `sku_snapshot`, `name_snapshot`, `unit_price`, `quantity`, `line_total` |
 | `OrderStatusHistory` | `id`, `order_id` (FK), `old_status`, `new_status`, `changed_by` (FK), `note`, `changed_at` |
 
-Use `DecimalField(max_digits=10, decimal_places=2)` for monetary values—never floating-point fields. Add database `CheckConstraint`s for non-negative prices, `quantity_on_hand >= 0`, and `CartItem.quantity >= 1`.
+Use `DecimalField(max_digits=10, decimal_places=2)` for monetary values—never floating-point fields.
+
+### Database-level constraints (MySQL 8.0)
+
+| Model | Constraint / Rule | Enforcement |
+|---|---|---|
+| `accounts.User` | `email` unique | `UniqueConstraint` / `unique=True` |
+| `catalog.Category` | `slug` unique | `unique=True` |
+| `catalog.Product` | `sku` unique, `slug` unique, `category` `PROTECT`, `price >= 0.00` | `unique=True`, `on_delete=PROTECT`, `CheckConstraint` |
+| `inventory.InventoryRecord` | `1:1` product, `quantity_on_hand >= 0` | `OneToOneField`, `CheckConstraint` |
+| `inventory.StockMovement` | `quantity_delta != 0` | `CheckConstraint` |
+| `cart.Cart` | `1:1` user | `OneToOneField` |
+| `cart.CartItem` | `(cart, product)` unique, `quantity >= 1` | `UniqueConstraint`, `CheckConstraint` |
+| `orders.Order` | `order_number` unique, `(user, idempotency_key)` unique, `total_amount >= 0.00`, `user` `PROTECT` | `UniqueConstraint`, `CheckConstraint`, `on_delete=PROTECT` |
+| `orders.OrderItem` | `quantity >= 1` | `CheckConstraint` |
 
 ## 6. API outline
 
@@ -178,7 +215,11 @@ All endpoints use the `/api/v1/` prefix.
 | `POST` | `/cart/items/` | Add product to cart | Customer |
 | `PATCH` | `/cart/items/{id}/` | Update cart item quantity | Cart owner |
 | `DELETE` | `/cart/items/{id}/` | Remove cart item | Cart owner |
-| `POST` | `/orders/` | Place order from active cart | Customer |
+| `POST` | `/orders/` | Place COD order from active cart | Customer |
+| `GET` | `/orders/paypal/config/` | Get public PayPal client ID & mode | Public |
+| `POST` | `/orders/paypal/create/` | Create local order & PayPal Orders v2 order | Customer |
+| `POST` | `/orders/paypal/capture/` | Capture approved PayPal order & confirm order | Customer |
+| `POST` | `/orders/paypal/cancel/` | Cancel unpaid PayPal order & restore stock | Customer |
 | `GET` | `/orders/` | List own orders | Customer |
 | `GET` | `/orders/{id}/` | View own order detail & status history | Order owner or staff |
 | `GET` | `/admin/orders/` | List/filter all orders | Admin / authorized staff |
@@ -290,7 +331,7 @@ See [Project Roadmap](project-roadmap.md) for the live checklist.
 
 Only after the core application is stable, consider:
 
-- Payment gateway sandbox integration (e.g., Stripe test mode).
+- Payment gateway webhook verification (`PAYMENT.CAPTURE.COMPLETED` / `REFUNDED`) and refunds.
 - Asynchronous email notifications (Celery/worker queue).
 - Product reviews and ratings.
 - Redis caching for read-heavy catalogue queries.
@@ -306,5 +347,6 @@ Only after the core application is stable, consider:
 | Custom User model | Email-based `AbstractUser` (`USERNAME_FIELD = "email"`) | Matches modern e-commerce UX and avoids later migration issues by defining it in Milestone 1 |
 | Product–Category cardinality | Single `ForeignKey` (`M:1`) in v1 | Simplifies navigation, filtering, and admin forms; can expand to `M2M` later if needed |
 | Checkout stock policy | Immediate deduction at order placement | Single source of truth (`quantity_on_hand`), atomic rollback on failure, and stock restoration on pre-shipment cancellation |
+| Payment handling | COD + PayPal Orders v2 (Standard & Express) | Keeps external PayPal HTTP calls outside DB row locks, with compensating cancellation/restock on failure or cancel |
 | JWT storage & refresh | Short-lived access token in React memory + `HttpOnly` refresh cookie | Prevents XSS exfiltration of long-lived tokens from `localStorage` |
 | Python dependency manifest | Single root `requirements.txt` | Eliminates drift between duplicated dependency files |

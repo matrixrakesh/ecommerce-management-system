@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.cart.models import Cart, CartItem
 from apps.inventory.models import InventoryRecord
@@ -12,8 +12,12 @@ class CartValidationError(Exception):
 
 
 def get_or_create_cart(user) -> Cart:
-    cart, _ = Cart.objects.get_or_create(user=user)
-    return cart
+    try:
+        with transaction.atomic():
+            cart, _ = Cart.objects.get_or_create(user=user)
+            return cart
+    except IntegrityError:
+        return Cart.objects.get(user=user)
 
 
 def _available_stock(product) -> int:
@@ -32,8 +36,9 @@ def add_item_to_cart(*, user, product, quantity: int) -> CartItem:
     if not product.is_active or not product.category.is_active:
         raise CartValidationError("This product is not currently available.")
 
-    cart = get_or_create_cart(user)
-    existing = CartItem.objects.filter(cart=cart, product=product).first()
+    get_or_create_cart(user)
+    cart = Cart.objects.select_for_update().get(user=user)
+    existing = CartItem.objects.select_for_update().filter(cart=cart, product=product).first()
     target_quantity = (existing.quantity if existing else 0) + quantity
 
     available = _available_stock(product)
@@ -55,7 +60,14 @@ def add_item_to_cart(*, user, product, quantity: int) -> CartItem:
 def update_cart_item_quantity(*, item: CartItem, quantity: int) -> CartItem:
     if quantity < 1:
         raise CartValidationError("Quantity must be at least 1.")
-    product = item.product
+
+    Cart.objects.select_for_update().get(pk=item.cart_id)
+    locked_item = (
+        CartItem.objects.select_for_update()
+        .select_related("cart", "product__category")
+        .get(pk=item.pk)
+    )
+    product = locked_item.product
     if not product.is_active or not product.category.is_active:
         raise CartValidationError("This product is not currently available.")
 
@@ -63,10 +75,10 @@ def update_cart_item_quantity(*, item: CartItem, quantity: int) -> CartItem:
     if quantity > available:
         raise InsufficientStockError(product=product, available=available, requested=quantity)
 
-    item.quantity = quantity
-    item.save(update_fields=["quantity", "updated_at"])
-    item.cart.save(update_fields=["updated_at"])
-    return item
+    locked_item.quantity = quantity
+    locked_item.save(update_fields=["quantity", "updated_at"])
+    locked_item.cart.save(update_fields=["updated_at"])
+    return locked_item
 
 
 def compute_cart_totals(cart: Cart) -> tuple[int, Decimal]:

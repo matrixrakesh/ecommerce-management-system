@@ -49,8 +49,9 @@ Prioritize end-to-end backend workflows:
 - Create category and product -> restock inventory -> verify `StockMovement` history.
 - Register customer -> add delivery address -> add to cart -> update quantity -> place order.
 - Verify transaction rollback: failed checkout (e.g., one out-of-stock item) leaves stock, cart, and orders unchanged.
-- Verify idempotency: repeating `POST /api/v1/orders/` with the same `idempotency_key` returns the original order without deducting stock twice.
-- Verify concurrency safety: two competing checkout calls for the last available unit result in one success and one `409 Conflict`, with `quantity_on_hand == 0`.
+- Verify idempotency: repeating `POST /api/v1/orders/` with the same `idempotency_key` returns `200 OK` with the original order without deducting stock twice.
+- Verify PayPal failure compensation: if PayPal order creation fails, the pending order is cancelled (`payment_status="failed"`) and stock is restored.
+- Verify concurrency safety on **MySQL 8.0 InnoDB** (not SQLite, because SQLite does not exercise `SELECT ... FOR UPDATE` row locking): two competing checkout calls for the last available unit result in one success and one `InsufficientStockError`, with `quantity_on_hand == 0`.
 
 ## Frontend test areas (`Vitest`, `React Testing Library`)
 

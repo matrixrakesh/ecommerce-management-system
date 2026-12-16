@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils.text import slugify
@@ -35,17 +36,32 @@ class Category(models.Model):
             return f"{self.parent.name} > {self.name}"
         return self.name
 
+    def clean(self):
+        if self.pk and self.parent_id == self.pk:
+            raise ValidationError({"parent": "A category cannot be its own parent."})
+        visited = {self.pk} if self.pk else set()
+        cursor = self.parent
+        while cursor is not None:
+            if cursor.pk in visited:
+                raise ValidationError({"parent": "Circular category hierarchy is not allowed."})
+            visited.add(cursor.pk)
+            cursor = cursor.parent
+
     def get_descendant_ids(self, active_only: bool = False) -> list[int]:
-        """Return this category's ID plus all descendant category IDs."""
+        """Return this category's ID plus all descendant category IDs safely."""
         ids = [self.id]
+        visited = {self.id}
         frontier = [self.id]
         while frontier:
             qs = Category.objects.filter(parent_id__in=frontier)
             if active_only:
                 qs = qs.filter(is_active=True)
-            next_ids = list(qs.values_list("id", flat=True))
+            next_ids = [
+                cid for cid in qs.values_list("id", flat=True) if cid not in visited
+            ]
             if not next_ids:
                 break
+            visited.update(next_ids)
             ids.extend(next_ids)
             frontier = next_ids
         return ids

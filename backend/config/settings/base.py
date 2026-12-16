@@ -1,6 +1,7 @@
 from datetime import timedelta
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -19,7 +20,8 @@ env_file = ROOT_DIR / ".env"
 if env_file.exists():
     environ.Env.read_env(env_file)
 
-SECRET_KEY = env("DJANGO_SECRET_KEY", default="insecure-local-dev-key-change-me")
+DEV_INSECURE_SECRET_KEY = "insecure-local-dev-key-change-me"
+SECRET_KEY = env("DJANGO_SECRET_KEY", default=DEV_INSECURE_SECRET_KEY)
 DEBUG = env("DJANGO_DEBUG")
 ALLOWED_HOSTS = env("DJANGO_ALLOWED_HOSTS")
 
@@ -162,6 +164,8 @@ JWT_REFRESH_COOKIE_SAMESITE = env("JWT_REFRESH_COOKIE_SAMESITE")
 PAYPAL_MODE = env("PAYPAL_MODE", default="sandbox")
 PAYPAL_CLIENT_ID = env("PAYPAL_CLIENT_ID", default="")
 PAYPAL_CLIENT_SECRET = env("PAYPAL_CLIENT_SECRET", default="")
+PAYPAL_CURRENCY = env("PAYPAL_CURRENCY", default="USD").strip().upper()
+PAYPAL_MERCHANT_ID = env("PAYPAL_MERCHANT_ID", default="").strip()
 FRONTEND_BASE_URL = env("FRONTEND_BASE_URL", default="http://localhost:5173")
 
 SPECTACULAR_SETTINGS = {
@@ -190,3 +194,32 @@ LOGGING = {
         "level": "INFO",
     },
 }
+
+_DISALLOWED_PROD_SECRETS = {
+    "",
+    DEV_INSECURE_SECRET_KEY,
+    "replace-with-a-local-development-secret",
+    "change-me",
+}
+_DISALLOWED_PROD_DB_PASSWORDS = {"", "replace-with-a-local-password"}
+
+
+def validate_production_settings(secret_key: str, db_config: dict) -> None:
+    """Fail startup if production runs with missing or development-placeholder credentials."""
+    normalized_key = (secret_key or "").strip()
+    if normalized_key in _DISALLOWED_PROD_SECRETS or "change-me" in normalized_key.lower():
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set to a unique production secret when using prod settings."
+        )
+
+    if db_config.get("ENGINE") == "django.db.backends.mysql":
+        for field in ("NAME", "USER", "HOST"):
+            if not str(db_config.get(field, "")).strip():
+                raise ImproperlyConfigured(
+                    f"Database configuration '{field}' must be set in production."
+                )
+        password = str(db_config.get("PASSWORD", "")).strip()
+        if password in _DISALLOWED_PROD_DB_PASSWORDS:
+            raise ImproperlyConfigured(
+                "DB_PASSWORD must be set to a strong non-placeholder password in production."
+            )

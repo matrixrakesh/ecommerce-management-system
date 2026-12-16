@@ -4,7 +4,7 @@ import { EmptyState, ErrorBanner, LoadingState } from "../components/StateViews"
 import { useCart } from "../hooks/useCart";
 
 export function CartPage() {
-  const { cart, loading, updateItem, removeItem } = useCart();
+  const { cart, loading, cartError, refreshCart, updateItem, removeItem } = useCart();
   const [error, setError] = useState(null);
   const [busyItemId, setBusyItemId] = useState(null);
 
@@ -37,12 +37,21 @@ export function CartPage() {
 
   const items = cart?.items || [];
 
+  const displayError = error || cartError;
+
   return (
     <div>
       <h1 style={{ marginTop: 0 }}>Shopping Cart</h1>
-      <ErrorBanner error={error} />
+      <ErrorBanner error={displayError} />
 
-      {items.length === 0 ? (
+      {cartError && !cart ? (
+        <div className="card">
+          <p>Could not load your cart. Please check your connection and try again.</p>
+          <button type="button" className="btn" onClick={refreshCart}>
+            Retry
+          </button>
+        </div>
+      ) : items.length === 0 ? (
         <EmptyState
           title="Your cart is empty"
           description="Browse the catalog to add products before checking out."

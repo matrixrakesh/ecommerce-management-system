@@ -1,4 +1,4 @@
-import { apiRequest, setAccessToken } from "./apiClient";
+import { ApiError, apiRequest, setAccessToken } from "./apiClient";
 
 export async function login(email, password) {
   const data = await apiRequest("/auth/token/", {
@@ -26,13 +26,17 @@ export async function restoreSession() {
     });
     if (!refreshData?.access) {
       setAccessToken(null);
-      return null;
+      return { user: null, error: null };
     }
     setAccessToken(refreshData.access);
-    return await apiRequest("/auth/me/");
-  } catch {
+    const me = await apiRequest("/auth/me/");
+    return { user: me, error: null };
+  } catch (err) {
     setAccessToken(null);
-    return null;
+    if (err instanceof ApiError && err.status === 401) {
+      return { user: null, error: null };
+    }
+    return { user: null, error: err };
   }
 }
 

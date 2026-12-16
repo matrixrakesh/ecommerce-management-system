@@ -72,6 +72,8 @@ export async function apiRequest(path, options = {}) {
     headers = {},
     skipAuth = false,
     retryOnUnauthorized = true,
+    timeoutMs = 15000,
+    signal,
   } = options;
 
   const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
@@ -85,12 +87,42 @@ export async function apiRequest(path, options = {}) {
     finalHeaders.Authorization = `Bearer ${accessToken}`;
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method,
-    headers: finalHeaders,
-    credentials: "include",
-    body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timerId =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: finalHeaders,
+      credentials: "include",
+      signal: controller.signal,
+      body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
+    });
+  } catch (err) {
+    if (err?.name === "AbortError" && timedOut) {
+      throw new ApiError("Request timed out. Please try again.", 408);
+    }
+    throw err;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
+  }
 
   if (
     response.status === 401 &&

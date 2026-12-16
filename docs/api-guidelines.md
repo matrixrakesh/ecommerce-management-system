@@ -52,23 +52,72 @@ Return `404 Not Found` when a customer requests another customer's owned resourc
 - Never trust totals, prices, discounts, or stock quantities supplied by the client.
 - Support `Idempotency-Key` header (or `idempotency_key` payload field) on `POST /api/v1/orders/` so retried checkout requests do not create duplicate orders.
 
-### Error response format
+### Error & success response examples
 
-DRF validation errors return field-keyed arrays or a top-level `detail` message:
+**Success (`201 Created` — `POST /api/v1/orders/`):**
+```json
+{
+  "id": 42,
+  "order_number": "ORD-20261216-9A4B2C10",
+  "customer_email": "demo.customer@example.com",
+  "status": "pending",
+  "payment_method": "cod",
+  "payment_method_display": "Cash on Delivery",
+  "payment_status": "pending",
+  "subtotal": "115.00",
+  "total_amount": "115.00",
+  "items": [
+    {
+      "id": 101,
+      "product_id": 15,
+      "sku_snapshot": "WM-DRS-001",
+      "name_snapshot": "Silk Blend Wrap Midi Dress",
+      "unit_price": "115.00",
+      "quantity": 1,
+      "line_total": "115.00"
+    }
+  ]
+}
+```
 
+**Validation error (`400 Bad Request`):**
 ```json
 {
   "quantity": ["Ensure this value is greater than or equal to 1."]
 }
 ```
 
-Conflict or domain errors return a clear `detail` (and optional `code`):
-
+**Authentication failure (`401 Unauthorized`):**
 ```json
 {
-  "detail": "Insufficient stock for SKU KB-001."
+  "detail": "Authentication credentials were not provided."
 }
 ```
+
+**Permission failure (`403 Forbidden` — customer calling `/api/v1/admin/*`):**
+```json
+{
+  "detail": "You do not have permission to perform this action."
+}
+```
+
+**Cross-customer ownership check (`404 Not Found` — customer requesting another customer's order ID):**
+```json
+{
+  "detail": "No Order matches the given query."
+}
+```
+
+**Conflict / domain state error (`409 Conflict` — insufficient stock or invalid status transition):**
+```json
+{
+  "detail": "Insufficient stock for SKU WM-BOT-004: requested 5, available 3."
+}
+```
+
+**Idempotency-Key checkout behaviour (`POST /api/v1/orders/`):**
+- First request with `Idempotency-Key: chk-uuid-1`: deducts stock, creates order, returns `201 Created`.
+- Duplicate retry with the same `Idempotency-Key: chk-uuid-1`: skips stock deduction and returns the existing order with `200 OK`.
 
 ## Authentication and authorization
 
@@ -100,10 +149,11 @@ Conflict or domain errors return a clear `detail` (and optional `code`):
 
 - Whitelist filterable, searchable, and orderable fields explicitly using `django-filter` and DRF `SearchFilter` / `OrderingFilter`.
 
-Example query:
+Example queries:
 
 ```text
-/api/v1/products/?search=keyboard&category=peripherals&ordering=price&page=1
+/api/v1/products/?search=dress&category=women&ordering=price&page=1&page_size=20
+/api/v1/products/?brand=Reiss%20Studio
 ```
 
 ## Domain business rules
