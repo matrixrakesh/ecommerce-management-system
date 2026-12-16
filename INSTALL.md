@@ -55,7 +55,11 @@ Review and update the variables in `.env`:
 | `PAYPAL_MODE` | `sandbox` | PayPal environment: `sandbox` or `live` |
 | `PAYPAL_CLIENT_ID` | *(empty)* | PayPal Developer REST app Client ID (optional for COD-only testing) |
 | `PAYPAL_CLIENT_SECRET` | *(empty)* | PayPal Developer REST app Secret (keep private, never commit) |
+| `PAYPAL_CURRENCY` | `USD` | 3-letter ISO currency code sent to and verified against PayPal captures |
+| `PAYPAL_MERCHANT_ID` | *(empty)* | Optional strict PayPal payee merchant ID verified during capture |
 | `FRONTEND_BASE_URL` | `http://localhost:5173` | Base frontend URL used for PayPal Standard return/cancel redirects |
+
+> **Production deployments (`config.settings.prod`):** Startup fails fast with `ImproperlyConfigured` if `DJANGO_SECRET_KEY` or `DB_PASSWORD` is missing or left at local development placeholders.
 
 ### 3.2 Frontend Settings (`frontend/.env.local`)
 
@@ -71,7 +75,7 @@ Default contents:
 VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1
 ```
 
-If you run Django on a different port (for example `8001`), update `VITE_API_BASE_URL` and restart the Vite dev server.
+If you run Django on a different port (for example `8001`), update `VITE_API_BASE_URL` and restart the Vite dev server. Always read the API base URL via `import.meta.env.VITE_API_BASE_URL` in services rather than hard-coding URLs inside UI components.
 
 ---
 
@@ -106,7 +110,7 @@ Make sure the password matches `DB_PASSWORD` in `.env`.
 
 ## 5. Install Backend & Initialize Database
 
-From the repository root:
+From the repository root (Python dependencies are managed in the single canonical root `requirements.txt` — do not create a second `requirements.txt` inside `backend/`):
 
 ```bash
 python3 -m venv .venv
@@ -192,7 +196,13 @@ Cash on Delivery (`COD`) works out of the box with no third-party keys. To enabl
 
 ## 9. Alternative: Docker Compose (MySQL + Backend)
 
-If you prefer running MySQL and the Django backend with Docker:
+If you prefer running **MySQL only** inside Docker while developing Django locally:
+
+```bash
+docker compose up -d db
+```
+
+Or run both **MySQL and the Django backend** with Docker:
 
 ```bash
 cp .env.example .env

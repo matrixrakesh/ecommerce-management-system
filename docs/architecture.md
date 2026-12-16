@@ -141,15 +141,16 @@ ecommerce-management-system/
 │   │   └── routes/
 │   └── package.json
 ├── docs/
+│   ├── PROJECT_DOCUMENTATION.md
 │   ├── architecture.md
 │   ├── system-design.md
-│   ├── development-setup.md
 │   ├── api-guidelines.md
 │   ├── testing-strategy.md
 │   └── project-roadmap.md
 ├── .env.example
 ├── .gitignore
 ├── docker-compose.yml
+├── INSTALL.md
 ├── requirements.txt
 └── README.md
 ```

@@ -10,7 +10,7 @@ This roadmap breaks the project into sequential, verifiable milestones. Checkbox
 - [x] Connect MySQL 8.0 (`utf8mb4`, `STRICT_TRANS_TABLES`), configure `drf-spectacular` and `pytest`, and add `GET /api/v1/health/`.
 - [x] Confirm migrations, development server, and baseline `pytest` run cleanly.
 
-**Completion evidence:** a clean clone can be configured locally by following [Development Setup](development-setup.md) and passes `GET /api/v1/health/`.
+**Completion evidence:** a clean clone can be configured locally by following [INSTALL.md](../INSTALL.md) and passes `GET /api/v1/health/`.
 
 ## Milestone 1 — Accounts and customers
 

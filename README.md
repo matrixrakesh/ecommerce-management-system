@@ -66,9 +66,9 @@ ecommerce-management-system/
 │   ├── src/                   # components, hooks, pages (storefront, CMS, admin), routes, services
 │   └── package.json
 ├── docs/
+│   ├── PROJECT_DOCUMENTATION.md
 │   ├── architecture.md
 │   ├── system-design.md
-│   ├── development-setup.md
 │   ├── api-guidelines.md
 │   ├── testing-strategy.md
 │   └── project-roadmap.md
@@ -83,18 +83,17 @@ ecommerce-management-system/
 
 ## Getting Started
 
-1. Follow the step-by-step [Installation & Site Settings Guide](INSTALL.md) to configure `.env`, MySQL 8.0, demo seed data (`seed_demo`), and local servers (`http://localhost:5173/` and `http://127.0.0.1:8000/api/docs/`).
-2. Review [Development Setup](docs/development-setup.md) for daily development and test commands.
-3. Read [Architecture](docs/architecture.md), [System Design](docs/system-design.md), and [API Guidelines](docs/api-guidelines.md) for system design and endpoint contracts.
+1. Follow the step-by-step [Installation & Site Settings Guide](INSTALL.md) to configure `.env`, MySQL 8.0, demo seed data (`seed_demo`), local servers (`http://localhost:5173/` and `http://127.0.0.1:8000/api/docs/`), and test commands.
+2. Read [Project Documentation](docs/PROJECT_DOCUMENTATION.md), [Architecture](docs/architecture.md), [System Design](docs/system-design.md), and [API Guidelines](docs/api-guidelines.md) for system design and endpoint contracts.
 
 ## Documentation
 
 | Document | Purpose |
 |---|---|
-| [Installation & Settings](INSTALL.md) | Complete clone, `.env`, MySQL, PayPal, and first-run setup guide |
+| [Installation & Settings](INSTALL.md) | Complete clone, `.env`, MySQL, PayPal, dev workflow, and verification guide |
+| [Project Documentation](docs/PROJECT_DOCUMENTATION.md) | Unified technical overview, workflows, schema constraints, API table, and CI reference |
 | [Architecture](docs/architecture.md) | Modular monolith design, app dependency rules, and storage |
 | [System Design](docs/system-design.md) | Workflows, financial calculations, constraints, and PayPal/COD checkout |
-| [Development Setup](docs/development-setup.md) | Local environment and daily workflow |
 | [API Guidelines](docs/api-guidelines.md) | REST conventions and concrete request/response examples |
 | [Testing Strategy](docs/testing-strategy.md) | Backend MySQL and frontend Vitest testing approach |
 | [Project Roadmap](docs/project-roadmap.md) | Implementation milestones and completion checklist |

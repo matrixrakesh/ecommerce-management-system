@@ -261,7 +261,7 @@ Interactive Swagger UI is served at `/api/docs/` and the raw OpenAPI 3 specifica
 
 ## 10. Local Installation, Seeding & Commands
 
-Full clone instructions are also in [INSTALL.md](../INSTALL.md) and [Development Setup](development-setup.md).
+Full clone instructions are documented in [INSTALL.md](../INSTALL.md).
 
 ### Quick Start
 1. **Configure environment:** Copy `.env.example` to `.env` and `frontend/.env.example` to `frontend/.env`.

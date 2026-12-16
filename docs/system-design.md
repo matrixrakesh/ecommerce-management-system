@@ -301,7 +301,7 @@ For the portfolio release:
 - Maintain an auditable trail of `StockMovement` and `OrderStatusHistory` records.
 - Expose `GET /api/v1/health/` for container and uptime checks.
 - Return safe, structured JSON error responses in production (`DEBUG=False`); never expose stack traces.
-- Document database migrations, superuser creation, and seed data commands in [Development Setup](development-setup.md).
+- Document database migrations, superuser creation, and seed data commands in [INSTALL.md](../INSTALL.md).
 
 ## 11. Testing plan
 
